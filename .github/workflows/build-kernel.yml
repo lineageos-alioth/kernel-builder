@@ -1,0 +1,72 @@
+name: Build kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_ref:
+        description: Kernel branch/tag to build
+        required: true
+        default: lineage-24.0
+  push:
+    branches: [main]
+    paths:
+      - scripts/build-kernel.sh
+      - .github/workflows/build-kernel.yml
+
+env:
+  KERNEL_REPO: https://github.com/lineageos-alioth/android_kernel_xiaomi_sm8250
+  KERNEL_REF: ${{ inputs.kernel_ref || 'lineage-24.0' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc
+
+      - name: Cache clang toolchain
+        uses: actions/cache@v4
+        with:
+          path: toolchain
+          key: clang-r416183b
+
+      - name: Fetch kernel source
+        run: |
+          git clone --depth 1 --branch "$KERNEL_REF" "$KERNEL_REPO" kernel
+
+      - name: Build kernel
+        run: |
+          ./scripts/build-kernel.sh \
+            --kernel-dir "$GITHUB_WORKSPACE/kernel" \
+            --out "$GITHUB_WORKSPACE/out" \
+            -j "$(nproc)"
+
+      - name: Package artifacts
+        run: |
+          mkdir -p dist
+          cp out/arch/arm64/boot/Image \
+             out/arch/arm64/boot/Image.gz \
+             out/System.map \
+             dist/
+          tar czf dist/dtbs.tar.gz -C out/arch/arm64/boot/dts vendor
+          (cd out && find . -name '*.ko' -printf '%P\0') \
+            | tar czf "$GITHUB_WORKSPACE/dist/modules.tar.gz" --null -T -
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-alioth-${{ env.KERNEL_REF }}
+          path: |
+            dist/Image
+            dist/Image.gz
+            dist/System.map
+            dist/dtbs.tar.gz
+            dist/modules.tar.gz
+          if-no-files-found: error
